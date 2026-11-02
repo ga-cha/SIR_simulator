@@ -71,8 +71,8 @@ mkdir -p "$out_dir"
 # Loop through each gene/seed and submit
 while IFS=',' read -r clear_gene; do
     queue_jobs
-    # for seed in $(seq $n_rois); do
-    for seed in $(seq 1 22); do
+    for seed in $(seq $n_rois); do
+    # for seed in $(seq 1 22); do
         submit_job "$clear_gene" "$parc" "$seed" "$out_dir"
     done
 done < "$input_csv"

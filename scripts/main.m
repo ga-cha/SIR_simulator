@@ -44,9 +44,9 @@ function gene_corrs = main(clear_names, opt)
         parpool('Threads'); 
     end
 
-    % tic
+    tic
     gene_corrs = run_sim(params);
-    % toc
+    toc
 
     if (opt.dbg)
         display(gene_corrs)

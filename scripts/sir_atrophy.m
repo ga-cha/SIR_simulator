@@ -35,8 +35,8 @@ function sim_atrophy = sir_atrophy(params, proteins, vis)
     sim_atrophy = cumsum(ratio_cum, 2);
 
     % GC 
-    sim_atrophy(sim_atrophy == 0) = eps;
-    sim_atrophy = log(sim_atrophy);
+    % sim_atrophy(sim_atrophy == 0) = eps;
+    sim_atrophy = log(sim_atrophy + 1);
 
     if vis && params.null == "none"
         plot_protein(proteins, sim_atrophy, params.roi_size);

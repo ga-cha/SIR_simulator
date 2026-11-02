@@ -14,7 +14,7 @@ function gene = sir_corr(params, gene, sim_atrophy)
 
     % evaluate at step_ sized intervals
     % TODO: double check for off-by-ones
-    step_ = 1;
+    step_ = 5;
 
     % Compute correlation time series for all sites
     all_corrs_p = compute_corrs(params, sim_atrophy, step_, 'Pearson');
@@ -62,7 +62,8 @@ function gene = compute_max_corr(params, gene, all_corrs, step_)
     % populates gene.max_corr ([site_name, site_max, site_t] x sites) table
     % takes full time series across sites and find maximum correlation
 
-    % skip_ = ceil(1000/step_);       % Ignore first 1000 heavily weighted seed regions
+    % skip_ = ceil(1000/step_);       % first n time points are heavily
+                                      % weighted by seed, optionally skip
     skip_ = 0;
 
     for i = 1:params.n_sites
@@ -83,15 +84,16 @@ end
 
 function plot_corrs(gene, all_corrs_p, all_corrs_s, step_)
     % produces correlation over the full time series
-    corrs_p = all_corrs_p(:, 1);                       % lme beta only
-    corrs_s = all_corrs_s(:, 1);                       % lme beta only
-    % corrs = all_corrs;
+    % corrs_p = all_corrs_p(:, 1);                % lme beta only
+    % corrs_s = all_corrs_s(:, 1);                % lme beta only
+    corrs_p = all_corrs_p;                    % lme beta and all sites
+    corrs_s = all_corrs_s;                    % lme beta and all sites
  
     % t_total = length(corrs_p)*step_;
     t_total = 2000;  % limit x axis for vis
     hold on;
-    plot(1:step_:t_total, corrs_p(1:t_total/step_), 'LineWidth', 1.5);
-    plot(1:step_:t_total, corrs_s(1:t_total/step_), 'LineWidth', 1.5);
+    plot(1:step_:t_total, corrs_p(1:t_total/step_, :), 'LineWidth', 1.5);
+    plot(1:step_:t_total, corrs_s(1:t_total/step_, :), 'LineWidth', 1.5);
     % xline(gene.t_max, '-.r', num2str(corrs_p((gene.t_max-1)/step_)), 'LabelHorizontalAlignment', 'center', 'LabelVerticalAlignment','bottom');
 
     % t = title ({"Simulated and empirical atrophy", "risk gene: " +          ...
@@ -107,11 +109,11 @@ function plot_scatter(params, gene, max_atr)
     % produces a scatter plot and line of best fit
     % between simulated and empirical atrophy
     hold on;
-    n_sites = 1;                                     % lme beta only
-    % n_sites = params.n_sites;                      % lme beta and all sites
-    colors = lines(n_sites);                         % match color of scatter and best fit
+    % n_sites = 1;                                % lme beta only
+    n_sites = params.n_sites;                 % lme beta and all sites
+    colors = lines(n_sites);                    % match color of scatter and best fit
     for i = 1:n_sites
-        sim_atr = normalize(max_atr(:, i));          % rescale for vis
+        sim_atr = max_atr(:, i);
         emp_atr = params.emp_atr{:, i};
         scatter(sim_atr, emp_atr, 25, colors(i,:), 'filled', 'MarkerFaceAlpha', 0.7);
         plot_bestfit(sim_atr, emp_atr, c=colors(i, :));
@@ -123,7 +125,7 @@ function plot_scatter(params, gene, max_atr)
     t = title ({"GMV at peak correlation"});
     % t.FontWeight = 'normal';
     xlabel("simulated GMV")
-    ylabel('empirical GMV (z score)')
+    ylabel('empirical GMV')
     hold off;
 end
 

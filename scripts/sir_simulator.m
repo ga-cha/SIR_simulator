@@ -21,9 +21,6 @@ function proteins = sir_simulator(params, gene, vis)
     seed = params.seed;
     beta_coeff = params.beta_coeff;
     
-    % set maximum timesteps for normal protein propagation
-    iter_max = 1000000;         % (1000000000), typically converges in t < 100000
-    
     %% Precompute mobility and synthesis/clearance rates
     % GC: Adjust probabilities based on structural connectivity
     scaled_sc = sum(sc_weight)' ./ max(sum(sc_weight));
@@ -46,54 +43,49 @@ function proteins = sir_simulator(params, gene, vis)
     gamma_ = trans_rate ./ roi_size .* dt;              % Misfolding probability
 
     % Initialize storage for results
-    r_fill = zeros(n_rois, iter_max);           % Steady-state normal protein growth
     [r_nor, r_mis] = deal(zeros(n_rois, t));    % Normal/misfolded proteins over time
     [e_nor, e_mis] = deal(zeros(n_rois));       % Normal/misfolded proteins in paths
 
-    %% Simulate normal protein growth
-    r_fill(:, 1) = alpha_;                      % Initialize the first column of r_fill
-    for i = 2:iter_max
-        % Movement: regions -> paths -> regions
-        movDrt = r_fill(:, i-1) .* w_;          % Region-to-edge 
-        movOut = e_nor .* s_;                   % Edge-to-region 
-        e_nor = e_nor - movOut + movDrt;
-        r_fill(:, i) = r_fill(:, i-1) + sum(movOut, 1)' - sum(movDrt, 2);
-
-        % Growth
-        r_fill(:, i) = r_fill(:, i) .* beta_ + alpha_;
-
-        % Check for convergence
-        if all(abs(r_fill(:, i) - r_fill(:, i-1)) < (1e-7 * r_fill(:, i-1)))
-            r_nor(:, 1) = r_fill(:, i);         % Set initial conditions
-            break;
-        end
-    end
-
+    %% Simulate normal protein growth (Steady-State Solver)
+    % Compute closed form region steady state 
+    % w_' is used to properly account for incoming directional edges
+    C = diag(1 ./ beta_) - eye(n_rois) + diag(sum(w_, 2));
+    r_nor(:, 1) = (C - w_') \ (alpha_ ./ beta_);
+    
+    % Compute closed form edge steady state
+    e_nor = (r_nor(:, 1) .* w_) ./ s_;
+    e_nor(s_ == 0) = 0;
+    
+    % Mock r_fill for downstream visualization compatibility (avoids breaking plot_propagation)
+    r_fill = r_nor(:, 1);
+    
     %% Simulate misfolded protein spreading
+
+    % Precompute loop constants
+    w_sum = sum(w_, 2);                         % Pre-sum region-to-path weights
+    exp_clear = exp(-clearance_rate);           % Constant clearance modifier
+
     r_mis(seed, 1) = init_number;  % Inject misfolded proteins into the seed region
     for i = 1:t-1
-        % Movement: normal proteins
+        % 1. Movement matrices
         movDrt_nor = r_nor(:, i) .* w_;         % Region-to-edge 
         movOut_nor = e_nor .* s_;               % Edge-to-region 
 
-        % Movement: misfolded proteins
         movDrt_mis = r_mis(:, i) .* w_;         % Region-to-edge 
         movOut_mis = e_mis .* s_;               % Edge-to-region 
 
-        % Update regions and paths
+        % 2. Update paths
         e_nor = e_nor - movOut_nor + movDrt_nor;
-        r_nor(:, i+1) = r_nor(:, i) + sum(movOut_nor, 1)' - sum(movDrt_nor, 2);
-
         e_mis = e_mis - movOut_mis + movDrt_mis;
-        r_mis(:, i+1) = r_mis(:, i) + sum(movOut_mis, 1)' - sum(movDrt_mis, 2);
 
-        % Misfolding process
+        % 3. Misfolding process
         mis_prob = 1 - exp(-r_mis(:, i) .* gamma_);  % Probability of misfolding
-        n_mis = r_nor(:, i) .* exp(-clearance_rate) .* mis_prob;  % Newly misfolded proteins
+        n_mis = r_nor(:, i) .* exp_clear .* mis_prob;  % Newly misfolded proteins
 
-        % Update states
-        r_nor(:, i+1) = r_nor(:, i+1) .* beta_ + alpha_ - n_mis;
-        r_mis(:, i+1) = r_mis(:, i+1) .* beta_ + n_mis;
+        % 4. Unified Region Updates (Movement + Misfolding + Growth in one shot)
+        % Note: sum(movDrt, 2) is algebraically replaced by (r(:, i) .* w_sum)
+        r_nor(:, i+1) = (r_nor(:, i) + sum(movOut_nor, 1)' - r_nor(:, i) .* w_sum - n_mis) .* beta_ + alpha_;
+        r_mis(:, i+1) = (r_mis(:, i) + sum(movOut_mis, 1)' - r_mis(:, i) .* w_sum + n_mis) .* beta_;
     end
 
     proteins.r_nor = r_nor;
