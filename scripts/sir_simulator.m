@@ -1,12 +1,15 @@
-% SIRsimulator.m
+% sir_simulator.m  (optimised)
 %
 % Package based off https://github.com/yingqiuz/SIR_simulator
 % Zheng, Ying-Qiu, et al. PLoS biol. 17.11 (2019): e3000495.
 %
+% Same interface and outputs as the original (proteins.r_nor, proteins.r_mis,
+% both n_rois x t). Dense formulation: path state is tracked as the outflow
+% G = s .* e, which removes the separate outflow/inflow/update passes, and
+% both species are advanced together.
 
 function proteins = sir_simulator(params, gene, vis)
 
-    % A function to simulate the spread of misfolded alpha-syn
     % unpack parameters
     v = params.v;
     dt = params.dt;
@@ -20,73 +23,66 @@ function proteins = sir_simulator(params, gene, vis)
     n_rois = params.n_rois;
     seed = params.seed;
     beta_coeff = params.beta_coeff;
-    
+
     %% Precompute mobility and synthesis/clearance rates
-    % GC: Adjust probabilities based on structural connectivity
     scaled_sc = sum(sc_weight)' ./ max(sum(sc_weight));
     prob_stay = 1 - scaled_sc .* prob_exit;
 
-    % Compute transition probabilities
     weights = (1 - prob_stay) .* sc_weight + prob_stay .* diag(sum(sc_weight, 2));
     weights = weights ./ sum(weights, 2);       % Normalize rows
     weights(eye(n_rois, 'logical')) = 0;        % Remove self-loops
- 
-    % Convert gene expression scores to probabilities
+
     clearance_rate = normcdf(zscore(gene.clear_gene));
     synthesis_rate = normcdf(zscore(gene.risk_gene));
 
-    % Precompute constants for growth and movement
     alpha_ = (synthesis_rate .* roi_size) .* dt;        % Synthesis term
     beta_ = exp(-(beta_coeff .* clearance_rate) .* dt); % Clearance term
     s_ = 1 ./ sc_length .* dt .* v; s_(isinf(s_)) = 0;  % Path movement term
     w_ = weights .* dt;                                 % Region-to-path movement term
     gamma_ = trans_rate ./ roi_size .* dt;              % Misfolding probability
 
-    % Initialize storage for results
-    [r_nor, r_mis] = deal(zeros(n_rois, t));    % Normal/misfolded proteins over time
-    [e_nor, e_mis] = deal(zeros(n_rois));       % Normal/misfolded proteins in paths
-
-    %% Simulate normal protein growth (Steady-State Solver)
-    % Compute closed form region steady state 
-    % w_' is used to properly account for incoming directional edges
+    %% Normal protein steady state (closed form)
     C = diag(1 ./ beta_) - eye(n_rois) + diag(sum(w_, 2));
-    r_nor(:, 1) = (C - w_') \ (alpha_ ./ beta_);
-    
-    % Compute closed form edge steady state
-    e_nor = (r_nor(:, 1) .* w_) ./ s_;
-    e_nor(s_ == 0) = 0;
-    
-    % Mock r_fill for downstream visualization compatibility (avoids breaking plot_propagation)
-    r_fill = r_nor(:, 1);
-    
-    %% Simulate misfolded protein spreading
+    r_ss = (C - w_') \ (alpha_ ./ beta_);
 
-    % Precompute loop constants
-    w_sum = sum(w_, 2);                         % Pre-sum region-to-path weights
-    exp_clear = exp(-clearance_rate);           % Constant clearance modifier
+    %% Dense, fused formulation
+    % Only the flow OUT of each path ever matters, so track G = s_ .* e
+    % instead of the path content e. Then
+    %   e_new = e - s.*e + r.*w   <=>   G_new = G.*(1-s) + r.*(s.*w)
+    %   inflow to region j        =   sum_i G(i,j)
+    % (paths with s == 0 never release anything, so G = 0 there, which is
+    % exactly what the original does). Normal and misfolded species are
+    % stacked along dim 3 so each step is a handful of calls.
+    s_ = full(s_);  w_ = full(w_);
+    K  = 1 - s_;                                % path retention
+    SW = s_ .* w_;                              % path loading, pre-multiplied
+    om = 1 - sum(w_, 2);                        % region retention
+    sgn = [-1, 1];                              % misfolding: normal loses, misfolded gains
+    A = [alpha_, zeros(n_rois, 1)];             % synthesis only adds normal protein
 
-    r_mis(seed, 1) = init_number;  % Inject misfolded proteins into the seed region
+    G = zeros(n_rois, n_rois, 2);
+    G(:, :, 1) = r_ss .* w_ .* (s_ ~= 0);       % = s_ .* e_steady_state
+
+    X = [r_ss, zeros(n_rois, 1)];               % columns: normal, misfolded
+    X(seed, 2) = init_number;
+
+    Xall = zeros(2 * n_rois, t);                % [normal; misfolded] over time
+    Xall(:, 1) = X(:);
+    r_fill = r_ss;                              % for plot_propagation
+
+    exp_clear = exp(-clearance_rate);
+
+    %% Time loop
     for i = 1:t-1
-        % 1. Movement matrices
-        movDrt_nor = r_nor(:, i) .* w_;         % Region-to-edge 
-        movOut_nor = e_nor .* s_;               % Edge-to-region 
-
-        movDrt_mis = r_mis(:, i) .* w_;         % Region-to-edge 
-        movOut_mis = e_mis .* s_;               % Edge-to-region 
-
-        % 2. Update paths
-        e_nor = e_nor - movOut_nor + movDrt_nor;
-        e_mis = e_mis - movOut_mis + movDrt_mis;
-
-        % 3. Misfolding process
-        mis_prob = 1 - exp(-r_mis(:, i) .* gamma_);  % Probability of misfolding
-        n_mis = r_nor(:, i) .* exp_clear .* mis_prob;  % Newly misfolded proteins
-
-        % 4. Unified Region Updates (Movement + Misfolding + Growth in one shot)
-        % Note: sum(movDrt, 2) is algebraically replaced by (r(:, i) .* w_sum)
-        r_nor(:, i+1) = (r_nor(:, i) + sum(movOut_nor, 1)' - r_nor(:, i) .* w_sum - n_mis) .* beta_ + alpha_;
-        r_mis(:, i+1) = (r_mis(:, i) + sum(movOut_mis, 1)' - r_mis(:, i) .* w_sum + n_mis) .* beta_;
+        inflow = reshape(sum(G, 1), n_rois, 2);                 % path -> region
+        nm = X(:, 1) .* exp_clear .* (-expm1(-X(:, 2) .* gamma_));  % newly misfolded
+        G  = G .* K + reshape(X, n_rois, 1, 2) .* SW;           % region -> path
+        X  = (X .* om + inflow + nm .* sgn) .* beta_ + A;
+        Xall(:, i+1) = X(:);
     end
+
+    r_nor = Xall(1:n_rois, :);
+    r_mis = Xall(n_rois+1:end, :);
 
     proteins.r_nor = r_nor;
     proteins.r_mis = r_mis;
@@ -94,11 +90,9 @@ function proteins = sir_simulator(params, gene, vis)
     if vis && params.null == "none"
         plot_propagation(r_fill, r_nor, r_mis);
     end
-
 end
 
 function plot_propagation (r_fill, r_nor, r_mis)
-
     figure('Position', [200 200 1500 600], 'Color', 'white');
     subplot(1, 3, 1);
     plot(r_fill');
@@ -122,47 +116,3 @@ function plot_propagation (r_fill, r_nor, r_mis)
     ylabel("M_i");
     ylim([0 30000])
 end
-
-
-    %% New approach to mapping steady state: 
-    % regions and paths both become entities in a markov chain, with
-    % distinct transition probabilities
-
-    % tic; 
-    % 
-    % sconnMask = logical(sconnDen); 
-    % [edgeX, edgeY] = find(sconnMask);
-    % N_edges = height(edgeX); 
-    % 
-    % mat1 = sparse(1:N_regions, 1:N_regions, prob_stay); 
-    % 
-    % mat2 = sparse(edgeX, 1:N_edges, 1./sconnLen(sconnMask));
-    % 
-    % sconnDenStr = sum(sconnDen)'; 
-    % mat3 = sparse((1:N_edges)', edgeX, ...
-    %     (1-prob_stay(edgeX)) .* sconnDen(sconnMask) ./ sconnDenStr(edgeX) ); 
-    % 
-    % mat4 = sparse(1:N_edges, 1:N_edges, 1 - 1./sconnLen(sconnMask)); 
-    % 
-    % mat = [mat1, mat2; mat3, mat4];
-    % 
-    % % prev = zeros(N_regions + N_edges, 1); 
-    % % for t = 1:iter_max
-    % %     next = mat * prev; 
-    % %     next(1:N_regions) = next(1:N_regions) .* betaTerm + alphaTerm; 
-    % % 
-    % %     if abs(next - prev) < (1e-7 * prev); break; end
-    % % 
-    % %     prev = next;
-    % % end
-    % [next,~] = eigs(mat, 1, 1); 
-    % 
-    % Rnor = next(1:N_regions); 
-    % Pnor = full(sparse( edgeX, edgeY, next(N_regions+1:end) ));
-    % 
-    % toc; 
-    % 
-    % [Rnor, Rmis] = deal(zeros(N_regions, 1));   % number of normal/misfolded alpha-syn in regions
-    % [Pnor, Pmis] = deal(zeros(N_regions));      % number of normal/misfolded alpha-syn in paths
-    
-    

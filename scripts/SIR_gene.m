@@ -21,6 +21,7 @@ classdef SIR_gene
         t_max = 0;
         t_05 = 0;
 
+        null_dist = [];
     end
 
     methods
@@ -45,15 +46,16 @@ classdef SIR_gene
         function self = run_gene(self, params)
             if strcmp(self.risk_name, self.clear_name); return; end
 
-            exp_gene = run_model(self, params, 1);
+            [exp_gene, sim_atrophy] = run_model(self, params, 1);
 
             if params.null == "none"
                 self = exp_gene;
             else
-                params = params.set_null();
                 if params.null == "spatial"
-                    self = run_spatial(self, params);
+                    params = params.set_spatial_null();
+                    self = run_spatial(self, params, sim_atrophy);
                 elseif params.null == "rewired"
+                    params = params.set_rewired_null();
                     self = run_rewired(self, params);
                 elseif params.null == "gene"
                     self = run_gene_null(self, params);
@@ -66,10 +68,11 @@ classdef SIR_gene
 
                 % Assign null summary statistics to output table
                 % self.gene_corr = [self.gene_corr(1, 1:2), params.seed, p];
-                self.gene_corr = [exp_gene.gene_corr, p];
-
+                % self.gene_corr = [exp_gene.gene_corr, p];
+                self.gene_corr = [exp_gene.gene_corr, p, max(null_corrs)];
                 if params.vis; plot_null(self, null_corrs, exp_corr, p); end
             end
+            self.null_dist = null_corrs(:)';
 
             % Cleanup
             self.max_corr = table();
@@ -108,7 +111,7 @@ classdef SIR_gene
                 num2cell(max_corrs)];
         end
 
-        function self = run_model(self, params, i)
+        function [self, sim_atrophy] = run_model(self, params, i)
             % Usage: i is row index of output gene correlation table
 
             % sir_simulator and sir_atrophy have extra visualisations,
@@ -123,16 +126,20 @@ classdef SIR_gene
             self = calculate_correlations(self, params, sim_atrophy, i);
         end
         
-        function self = run_spatial(self, params)
-            % run_spatial produces the same simulated result as run_model
-            % this simulation is correlated against null maps of atrophy
-            proteins = sir_simulator(params, self, false);
-            sim_atrophy = sir_atrophy(params, proteins, false);
-            for i = 1:1000
-                params.emp_atr = params.null_atr{i};
-                self = calculate_correlations(self, params, sim_atrophy, i);
-            end
-        end 
+        function self = run_spatial(self, params, sim_atrophy)
+            % The spatial null changes only the empirical map, not the simulation, 
+            % so the experimental sim_atrophy is reused and correlated against all
+            %  null maps in a single matrix product.
+            X = sim_atrophy - mean(sim_atrophy, 1);
+            X = X ./ vecnorm(X);
+            null_corrs = max(X' * params.null_atr_z, [], 1)';
+
+            % same layout as run_rewired / run_gene_null: one row per null,
+            % correlation in the first column after the preamble
+            n = numel(null_corrs);
+            preamble = {self.risk_name, self.clear_name, params.seed, self.t_max, self.t_05};
+            self.gene_corr = [repmat(preamble, n, 1), num2cell(null_corrs)];
+        end
 
         function self = run_rewired(self, params)
             % run_rewired produces a different simulated result to run_model

@@ -1,4 +1,6 @@
 function [P,apar,kpar,upar] = palm_pareto(G,Gdist,rev,Pthr,G1out)
+%%% contains corrections as outlined in github.com/magnesium2400/neuromodes
+
 % Compute the p-values for a set of statistics G, taking
 % as reference a set of observed values for G, from which
 % the empirical cumulative distribution function (cdf) is
@@ -104,7 +106,7 @@ if any(Pidx),
         Gtail = Gdist(qidx);
         qi    = find(qidx,1);
         if qi == 1,
-            upar = Gdist(qi) - mean(Gdist(qi:qi+1));
+            upar = (3 * Gdist(qi) - Gdist(qi+1)) / 2; % <--- CORRECTED
         else
             upar = mean(Gdist(qi-1:qi));
         end
@@ -118,7 +120,7 @@ if any(Pidx),
         
         % Estimate the distribution parameters. See §3.2 of Hosking &
         % Wallis (1987). Compared to the usual GPD parameterisation, 
-        % here k = shape (xi), and a = scale.
+        % here k = shape (-xi), and a = scale.
         x    = mean(ytail);
         s2   = var(ytail);
         apar = x*(x^2/s2 + 1)/2;
@@ -157,7 +159,7 @@ else
     p = (1 - k*x/a).^(1/k);
 end
 if k > 0;
-    p(x > a/k) = 0;
+    p(x > a/k) = realmin; % <-- CLAMP TO realmin
 end
 
 % ==============================================================
@@ -185,12 +187,13 @@ A2table = [ ...
     0.4960 0.7350 1.0610 1.3210 1.5900 1.9580 2.2430 2.9220];
 
 % The p-values are already sorted
-k  = max(0.5,k);
+k  = min(0.9, max(-0.5,k)); % <--- CORRECTED
 z  = flipud(z)';
 n  = numel(z);
 j  = 1:n;
 
 % Anderson-Darling statistic and p-value:
+z  = max(eps, min(1-eps, z)); % <--- CORRECTED: added line
 A2 = -n -(1/n)*((2*j-1)*(log(z) + log(1-z(n+1-j)))');
 i1 = interp1(ktable,A2table,k,'linear','extrap');
 i2 = interp1(i1,ptable,A2,'linear','extrap');
