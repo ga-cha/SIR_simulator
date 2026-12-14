@@ -16,8 +16,8 @@ classdef SIR_parameters
         dt = 0.01;              % dt: time step (0.01)
         t = 10000;              % T_total: total time steps (20000)
         init_number;            % init_number: number of injected misfolded alpha-syn (1)
-        prob_exit = 0.1;        % prob_stay: the probability of staying in the same region per unit time (0.5)
-        trans_rate = 3;      % trans_rate: a scalar value, controlling the baseline infectivity
+        prob_exit = 0.3;        % prob_stay: the probability of staying in the same region per unit time (0.5)
+        trans_rate = 2;         % trans_rate: a scalar value, controlling the baseline infectivity
         beta_coeff = 1;         % GC: many preliminary results obtained with 1/sqrt(2)
         step;                   % GC: Run resolution, correlations are calculated every N steps
 
@@ -72,15 +72,17 @@ classdef SIR_parameters
 
             load(self.ws, 'gene_expr');
             self.gene_expr = gene_expr;
-            self = self.set_gene_names(opt, clear_names);
+            self = self.set_gene_names(opt, clear_names, self.ws);
             self = self.set_gene_expr();
             
             self.n_sites = width(self.emp_atr);
             self.site_names = string(self.emp_atr.Properties.VariableNames);
+            if self.null == "spatial"
+                self = self.set_spatial_null(); end
         end
 
-        function self = set_gene_names(self, opt, clear_names)
-            risk_names = set_risk_names(self, opt);
+        function self = set_gene_names(self, opt, clear_names, ws)
+            risk_names = set_risk_names(self, opt, ws);
 
             % mask out gene names that don't exist
             % then generate gene expression table of masked genes only
@@ -102,18 +104,20 @@ classdef SIR_parameters
             self.clear_names = parallel.pool.Constant(self.clear_names);
         end
 
-        function risk_names = set_risk_names(self, opt) % self is necessary     
-            if ~isfield(opt, 'risk_names')
-                if opt.parc == "S132_PCA"               % 65 risk PCs
-                    opt.risk_names = self.gene_expr.Properties.VariableNames(1:65);
-                elseif opt.parc == "S332_PCA"           % 165 risk PCs
-                    opt.risk_names = self.gene_expr.Properties.VariableNames(1:165);
-                else
-                    opt.risk_names = string(self.gene_expr.Properties.VariableNames);
-                    % opt.risk_names = string(self.gene_expr.Properties.VariableNames(1:5));
-                end
+        function risk_names = set_risk_names(self, opt, ws) % self is necessary     
+            if isfield(opt, 'risk_names')
+                risk_names = opt.risk_names;
+            elseif opt.parc == "S132_PCA"               % 65 risk PCs
+                risk_names = self.gene_expr.Properties.VariableNames(1:65);
+            elseif opt.parc == "S332_PCA"           % 165 risk PCs
+                risk_names = self.gene_expr.Properties.VariableNames(1:165);
+            else
+                load(ws, 'all_risk_names')
+                risk_names = all_risk_names;
+                % risk_names = all_risk_names(1:5);
+                % risk_names = string(self.gene_expr.Properties.VariableNames);
             end
-            risk_names = opt.risk_names;
+            
         end
 
         function self = set_gene_expr(self)
@@ -151,24 +155,40 @@ classdef SIR_parameters
         end
 
         function self = set_emp_atr(self, ws)
-            load(ws, 'emp_atr');    
-            self.emp_atr = emp_atr;
+            load(ws, 'emp_atr_multidis');    
+            self.emp_atr = emp_atr_multidis;
         end
+
+        % function self = set_spatial_null(self)
+        %     % Load the spatial null maps once. Each column is centred and
+        %     % scaled to unit norm, so the correlation of a simulated series
+        %     % with every null map is one matrix product (see sir_null_corr).
+        %     load(self.ws, 'null_atr_smth');
+        %     null_atr = null_atr_smth;
+        %     if istable(null_atr); null_atr = table2array(null_atr); end
+        %     assert(size(null_atr, 2) == 1000, ...
+        %         "Expected 1000 spatial null maps, found %d", size(null_atr, 2));
+        %     null_atr = null_atr - mean(null_atr, 1);
+        %     self.null_atr_z = null_atr ./ vecnorm(null_atr);
+        % end
 
         function self = set_spatial_null(self)
-            % Load the spatial null maps once. Each column is centred and
-            % scaled to unit norm, so the correlation of a simulated series
-            % with every null map is one matrix product (see sir_null_corr).
-            load(self.ws, 'null_atr');
-            if istable(null_atr); null_atr = table2array(null_atr); end
-            assert(size(null_atr, 2) == 1000, ...
-                "Expected 1000 spatial null maps, found %d", size(null_atr, 2));
+            % One file per null, one column per disorder. null_atr_z is
+            % n_rois x 1000 x n_sites, each map centred and unit-norm.
+            n_null = 1000;
+            null_atr = zeros(self.n_rois, n_null, self.n_sites);
+            for n = 1:n_null
+                s = load(sprintf('../data/spatial_null/null_atr_%d.mat', n));
+                f = fieldnames(s);
+                m = s.(f{1});
+                if istable(m); m = table2array(m); end
+                null_atr(:, n, :) = reshape(m, self.n_rois, 1, self.n_sites);
+            end
             null_atr = null_atr - mean(null_atr, 1);
-            self.null_atr_z = null_atr ./ vecnorm(null_atr);
+            self.null_atr_z = null_atr ./ vecnorm(null_atr, 2, 1);
         end
 
-        function self = set_null(self)
-            % Spatial null needs no per-pair setup
+        function self = set_rewired_null(self)
             if self.null == "rewired"
                 load(self.ws, 'null_l', 'null_w');
                 self.sc_length = null_l;
@@ -180,7 +200,7 @@ classdef SIR_parameters
         end
 
         function self = set_gene_null(self, n)
-            load(sprintf('../data/null_gene/null_genes_%d.mat', n), 'null_genes');
+            load(sprintf('../data/null_gene_smth/null_genes_%d.mat', n), 'null_genes');
             self.gene_expr = null_genes;
 
             self = self.set_gene_expr();

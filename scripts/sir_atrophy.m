@@ -35,6 +35,7 @@ function sim_atrophy = sir_atrophy(params, proteins, vis)
     % sim_atrophy = log1p(k1 * cinc(:, idx) + k2 * (weights * prev));
     sim_atrophy = log(k1 * cinc(:, idx) + k2 * (weights * prev) + eps);
     sim_atrophy = sim_atrophy - min(min(sim_atrophy));
+    % sim_atrophy = k1 * cinc(:, idx) + k2 * (weights * prev);
 
 
     if vis && params.null == "none"

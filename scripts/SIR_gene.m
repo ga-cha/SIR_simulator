@@ -52,27 +52,42 @@ classdef SIR_gene
                 self = exp_gene;
             else
                 if params.null == "spatial"
-                    params = params.set_spatial_null();
                     self = run_spatial(self, params, sim_atrophy);
                 elseif params.null == "rewired"
-                    params = params.set_rewired_null();
                     self = run_rewired(self, params);
                 elseif params.null == "gene"
                     self = run_gene_null(self, params);
+                else
+                    error("Unrecognised null flag: '%s'", params.null);
                 end
-                % Calculate p value of experimental correlation from null distribution
-                % correlation column is the first column after preamble
-                null_corrs = cell2mat(self.gene_corr(:, width(self.col_names)+1));
-                exp_corr = exp_gene.gene_corr{:, width(exp_gene.col_names)+1};
-                p = tail_approx(self, null_corrs, exp_corr, params.vis);
+                assert(~isempty(self.gene_corr), "Null branch '%s' produced no gene_corr", params.null);
 
-                % Assign null summary statistics to output table
-                % self.gene_corr = [self.gene_corr(1, 1:2), params.seed, p];
-                % self.gene_corr = [exp_gene.gene_corr, p];
-                self.gene_corr = [exp_gene.gene_corr, p, max(null_corrs)];
-                if params.vis; plot_null(self, null_corrs, exp_corr, p); end
+                % p per disorder per null
+                c0 = width(self.col_names);
+                nc = params.n_sites;
+                null_corrs = cell2mat(self.gene_corr(:, c0+1:c0+nc));      % n_null x nc
+                exp_corr   = cell2mat(exp_gene.gene_corr(1, c0+1:c0+nc));  % 1 x nc
+                p = zeros(1, nc);
+                for s = 1:nc
+                    p(s) = tail_approx(self, null_corrs(:, s), exp_corr(s), params.vis);
+                    if params.vis; plot_null(self, null_corrs(:, s), exp_corr(s), p(s)); end
+                end
+                self.gene_corr = [exp_gene.gene_corr, num2cell(p)];
+                self.null_dist = null_corrs(:)';
+
+                % % Calculate p value of experimental correlation from null distribution
+                % % correlation column is the first column after preamble
+                % null_corrs = cell2mat(self.gene_corr(:, width(self.col_names)+1));
+                % exp_corr = exp_gene.gene_corr{:, width(exp_gene.col_names)+1};
+                % p = tail_approx(self, null_corrs, exp_corr, params.vis);
+
+                % % Assign null summary statistics to output table
+                % % self.gene_corr = [self.gene_corr(1, 1:2), params.seed, p];
+                % % self.gene_corr = [exp_gene.gene_corr, p];
+                % self.gene_corr = [exp_gene.gene_corr, p, max(null_corrs)];
+                % if params.vis; plot_null(self, null_corrs, exp_corr, p); end
+                % self.null_dist = null_corrs(:)';
             end
-            self.null_dist = null_corrs(:)';
 
             % Cleanup
             self.max_corr = table();
@@ -127,18 +142,27 @@ classdef SIR_gene
         end
         
         function self = run_spatial(self, params, sim_atrophy)
-            % The spatial null changes only the empirical map, not the simulation, 
-            % so the experimental sim_atrophy is reused and correlated against all
-            %  null maps in a single matrix product.
+            % % The spatial null changes only the empirical map, not the simulation, 
+            % % so the experimental sim_atrophy is reused and correlated against all
+            % %  null maps in a single matrix product.
+            % X = sim_atrophy - mean(sim_atrophy, 1);
+            % X = X ./ vecnorm(X);
+            % null_corrs = max(X' * params.null_atr_z, [], 1)';
+
+            % % same layout as run_rewired / run_gene_null: one row per null,
+            % % correlation in the first column after the preamble
+            % n = numel(null_corrs);
+            % preamble = {self.risk_name, self.clear_name, params.seed, self.t_max, self.t_05};
+            % self.gene_corr = [repmat(preamble, n, 1), num2cell(null_corrs)];
             X = sim_atrophy - mean(sim_atrophy, 1);
             X = X ./ vecnorm(X);
-            null_corrs = max(X' * params.null_atr_z, [], 1)';
-
-            % same layout as run_rewired / run_gene_null: one row per null,
-            % correlation in the first column after the preamble
-            n = numel(null_corrs);
+            n_null = size(params.null_atr_z, 2);
+            null_corrs = zeros(n_null, params.n_sites);
+            for s = 1:params.n_sites
+                null_corrs(:, s) = max(X' * params.null_atr_z(:, :, s), [], 1)';
+            end
             preamble = {self.risk_name, self.clear_name, params.seed, self.t_max, self.t_05};
-            self.gene_corr = [repmat(preamble, n, 1), num2cell(null_corrs)];
+            self.gene_corr = [repmat(preamble, n_null, 1), num2cell(null_corrs)];
         end
 
         function self = run_rewired(self, params)

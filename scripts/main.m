@@ -104,12 +104,21 @@ function [gene_corrs, max_t] = assemble_gene_corrs(params, gene_objs)
         gene_corrs = cell2table(C, "VariableNames", [gene_objs(1).col_names, ...
             params.emp_atr.Properties.VariableNames]);
     else
+        % gene_corrs = cell2table(C, "VariableNames", [gene_objs(1).col_names, ...
+        %     params.emp_atr.Properties.VariableNames, "p_" + params.null, ...
+        %     "max_" + params.null + "_r"]);
+        % gene_corrs = removevars(gene_corrs, ["t_max", "t_05"]);
+
+        % % elementwise max over pairs: 1 x n_null, one value per null map
+        % max_t = max(vertcat(gene_objs.null_dist), [], 1);
+                % spatial null gives one p / max per disorder; other nulls keep a single column
+        p_names   = cellstr("p_" + params.null + "_" + params.site_names);
+
         gene_corrs = cell2table(C, "VariableNames", [gene_objs(1).col_names, ...
-            params.emp_atr.Properties.VariableNames, "p_" + params.null, ...
-            "max_" + params.null + "_r"]);
+            params.emp_atr.Properties.VariableNames, p_names(:)']);
         gene_corrs = removevars(gene_corrs, ["t_max", "t_05"]);
 
-        % elementwise max over pairs: 1 x n_null, one value per null map
-        max_t = max(vertcat(gene_objs.null_dist), [], 1);
+        % max over pairs of each null map: n_sites x n_null for spatial, 1 x n_null otherwise
+        max_t = reshape(max(vertcat(gene_objs.null_dist), [], 1), 1000, [])';
     end
 end

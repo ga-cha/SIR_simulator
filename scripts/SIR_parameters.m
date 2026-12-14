@@ -77,6 +77,11 @@ classdef SIR_parameters
             
             self.n_sites = width(self.emp_atr);
             self.site_names = string(self.emp_atr.Properties.VariableNames);
+            if self.null == "spatial"
+                self = self.set_spatial_null();
+            elseif self.null == "rewired"
+                self = self.set_rewired_null();
+            end
         end
 
         function self = set_gene_names(self, opt, clear_names, ws)
@@ -153,21 +158,37 @@ classdef SIR_parameters
         end
 
         function self = set_emp_atr(self, ws)
-            load(ws, 'emp_atr_no_tiv');    
-            self.emp_atr = emp_atr_no_tiv;
+            load(ws, 'emp_atr_multidis');    
+            self.emp_atr = emp_atr_multidis;
         end
 
+        % function self = set_spatial_null(self)
+        %     % Load the spatial null maps once. Each column is centred and
+        %     % scaled to unit norm, so the correlation of a simulated series
+        %     % with every null map is one matrix product (see sir_null_corr).
+        %     load(self.ws, 'null_atr_smth');
+        %     null_atr = null_atr_smth;
+        %     if istable(null_atr); null_atr = table2array(null_atr); end
+        %     assert(size(null_atr, 2) == 1000, ...
+        %         "Expected 1000 spatial null maps, found %d", size(null_atr, 2));
+        %     null_atr = null_atr - mean(null_atr, 1);
+        %     self.null_atr_z = null_atr ./ vecnorm(null_atr);
+        % end
+
         function self = set_spatial_null(self)
-            % Load the spatial null maps once. Each column is centred and
-            % scaled to unit norm, so the correlation of a simulated series
-            % with every null map is one matrix product (see sir_null_corr).
-            load(self.ws, 'null_atr_no_tiv');
-            null_atr = null_atr_no_tiv;
-            if istable(null_atr); null_atr = table2array(null_atr); end
-            assert(size(null_atr, 2) == 1000, ...
-                "Expected 1000 spatial null maps, found %d", size(null_atr, 2));
+            % One file per null, one column per disorder. null_atr_z is
+            % n_rois x 1000 x n_sites, each map centred and unit-norm.
+            n_null = 1000;
+            null_atr = zeros(self.n_rois, n_null, self.n_sites);
+            for n = 1:n_null
+                s = load(sprintf('../data/spatial_null/null_atr_%d.mat', n));
+                f = fieldnames(s);
+                m = s.(f{1});
+                if istable(m); m = table2array(m); end
+                null_atr(:, n, :) = reshape(m, self.n_rois, 1, self.n_sites);
+            end
             null_atr = null_atr - mean(null_atr, 1);
-            self.null_atr_z = null_atr ./ vecnorm(null_atr);
+            self.null_atr_z = null_atr ./ vecnorm(null_atr, 2, 1);
         end
 
         function self = set_rewired_null(self)
@@ -175,14 +196,14 @@ classdef SIR_parameters
                 load(self.ws, 'null_l', 'null_w');
                 self.sc_length = null_l;
                 self.null_weight = null_w;
-                self.emp_atr = self.emp_atr(:, 1);
+                % self.emp_atr = self.emp_atr(:, 1);
             end
             self.n_sites = width(self.emp_atr);
             self.site_names = string(self.emp_atr.Properties.VariableNames);
         end
 
         function self = set_gene_null(self, n)
-            load(sprintf('../data/null_gene/null_genes_%d.mat', n), 'null_genes');
+            load(sprintf('../data/null_gene_smth/null_genes_%d.mat', n), 'null_genes');
             self.gene_expr = null_genes;
 
             self = self.set_gene_expr();
